@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="es">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lector de Texto a Audio con Paginado y Resaltado</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 600px;
+            margin: 20px auto;
+            padding: 20px;
+        }
+
+        textarea {
+            width: 100%;
+            height: 150px;
+            margin-bottom: 10px;
+        }
+
+        select,
+        button {
+            margin: 5px;
+            padding: 8px;
+        }
+
+        #charCount,
+        #readingTime,
+        #remainingTime {
+            font-size: 14px;
+            color: #555;
+        }
+
+        #pagination {
+            margin-top: 10px;
+        }
+
+        #pagination button {
+            margin: 0 5px;
+        }
+
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+
+        .label {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+
+        #currentPageText {
+            border: 1px solid #ccc;
+            padding: 10px;
+            min-height: 100px;
+            margin-bottom: 10px;
+            white-space: pre-wrap;
+            background: #f9f9f9;
+        }
+
+        .highlight {
+            background-color: yellow;
+        }
+    </style>
+</head>
+
+<body>
+    <h1>Lector de Texto a Audio</h1>
+    <textarea id="textInput" placeholder="Escribe el texto a leer..."></textarea>
+    <p id="charCount">Caracteres: 0</p>
+    <p id="readingTime">Tiempo estimado: 0h 0m 0s</p>
+    <p id="remainingTime">Tiempo restante: 0h 0m 0s</p>
+
+    <div class="controls">
+        <select id="voiceSelect"></select>
+        <button id="startBtn">Leer</button>
+        <button id="pauseResumeBtn">Pausar</button>
+        <label class="label">
+            <input type="checkbox" id="totalTimeToggle"> Total
+        </label>
+    </div>
+    <div class="controls">
+        <label class="label">Velocidad: <input type="range" id="rate" min="0.5" max="2" value="1" step="0.1"> <span id="valorActual"></span></label>
+        <label class="label">Volumen: <input type="range" id="volume" min="0" max="1" value="1" step="0.1"></label>
+        <label class="label">Tono: <input type="range" id="pitch" min="0" max="2" value="1" step="0.1"></label>
+    </div>
+    <div id="pagination"></div>
+    <div id="currentPageText"></div>
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const synth = window.speechSynthesis;
+            const textInput = document.getElementById('textInput');
+            const voiceSelect = document.getElementById('voiceSelect');
+            const rate = document.getElementById('rate');
+            const volume = document.getElementById('volume');
+            const pitch = document.getElementById('pitch');
+            const charCount = document.getElementById('charCount');
+            const readingTime = document.getElementById('readingTime');
+            const remainingTime = document.getElementById('remainingTime');
+            const currentPageText = document.getElementById('currentPageText');
+            const pagination = document.getElementById('pagination');
+            const pauseResumeBtn = document.getElementById('pauseResumeBtn');
+            const startBtn = document.getElementById('startBtn');
+            const totalTimeToggle = document.getElementById('totalTimeToggle');
+            let voices = [];
+            let pages = [];
+            let currentPage = 0;
+            let isPaused = false;
+            let currentCharIndex = 0;
+            let timerInterval = null;
+            const CHARS_PER_PAGE = 3000;
+
+            // Debug element existence
+            console.log('textInput:', textInput);
+            console.log('voiceSelect:', voiceSelect);
+            console.log('charCount:', charCount);
+            console.log('readingTime:', readingTime);
+            console.log('remainingTime:', remainingTime);
+            console.log('currentPageText:', currentPageText);
+            console.log('pauseResumeBtn:', pauseResumeBtn);
+            console.log('startBtn:', startBtn);
+            console.log('totalTimeToggle:', totalTimeToggle);
+
+
+            const input = document.getElementById("rate");
+            const output = document.getElementById("valorActual");
+
+            // Mostrar valor cuando cambia
+            input.addEventListener("input", () => {
+                output.textContent = input.value;
+            });
+
+            // Check if critical elements exist
+            if (!textInput || !voiceSelect || !charCount || !readingTime || !remainingTime || !currentPageText || !pagination || !pauseResumeBtn || !startBtn || !totalTimeToggle) {
+                console.error('One or more DOM elements not found');
+                return;
+            }
+
+            // Preprocess text for biblical references (e.g., He. 12:12, 13)
+            function preprocessText(text) {
+                return text.replace(/(\b[A-Za-z]+\.\s*\d+:\d+(,\s*\d+)?\b)/g, (match) => {
+                    return match
+                        .replace(/\./g, ' punto ')
+                        .replace(/:/g, ' verso ')
+                        .replace(/,/g, ' y ');
+                });
+            }
+
+            // Wrap words in spans for highlighting
+            function wrapWordsInSpans(text) {
+                const words = text.split(/(\s+)/); // Preserve whitespace
+                return words
+                    .map((word, index) => {
+                        if (word.trim() === '') return word; // Preserve spaces
+                        return `<span id="word-${index}">${word}</span>`;
+                    })
+                    .join('');
+            }
+
+            // Highlight word at given char index
+            function highlightWord(charIndex) {
+                const text = pages[currentPage] || '';
+                const words = text.split(/(\s+)/);
+                let currentLength = 0;
+                let wordIndex = -1;
+
+                for (let i = 0; i < words.length; i++) {
+                    if (words[i].trim() === '') continue; // Skip whitespace
+                    const wordLength = words[i].length;
+                    if (currentLength + wordLength > charIndex) {
+                        wordIndex = i;
+                        break;
+                    }
+                    currentLength += wordLength;
+                }
+
+                // Remove previous highlights
+                const spans = currentPageText.querySelectorAll('span');
+                spans.forEach(span => span.classList.remove('highlight'));
+
+                // Highlight current word
+                if (wordIndex !== -1 && wordIndex < spans.length) {
+                    const span = document.getElementById(`word-${wordIndex}`);
+                    if (span) span.classList.add('highlight');
+                }
+            }
+
+            function populateVoiceList() {
+                voices = synth.getVoices().filter(voice => voice.lang.includes('es'));
+                voiceSelect.innerHTML = '';
+                voices.forEach((voice, index) => {
+                    const option = document.createElement('option');
+                    option.textContent = `${voice.name} (${voice.lang})`;
+                    option.value = index;
+                    voiceSelect.appendChild(option);
+                });
+            }
+
+            function updateCharCount() {
+                const chars = textInput.value.length;
+                charCount.textContent = `Caracteres: ${chars}`;
+                updatePagination();
+                updateReadingTime();
+                updateRemainingTime();
+            }
+
+            function updatePagination() {
+                pages = [];
+                const text = textInput.value;
+                for (let i = 0; i < text.length; i += CHARS_PER_PAGE) {
+                    pages.push(text.slice(i, i + CHARS_PER_PAGE));
+                }
+                pagination.innerHTML = '';
+                pages.forEach((_, index) => {
+                    const button = document.createElement('button');
+                    button.textContent = `Página ${index + 1}`;
+                    button.onclick = () => goToPage(index);
+                    pagination.appendChild(button);
+                });
+                highlightCurrentPage();
+                updateCurrentPageText();
+            }
+
+            function updateCurrentPageText() {
+                const text = pages[currentPage] || '';
+                currentPageText.innerHTML = wrapWordsInSpans(text);
+            }
+
+            function updateReadingTime() {
+                const text = textInput.value;
+                const words = text.split(/\s+/).length;
+                const rateValue = parseFloat(rate.value) || 1;
+                const secondsPerWord = 0.4 / rateValue;
+                const totalSeconds = Math.ceil(words * secondsPerWord);
+                const hours = Math.floor(totalSeconds / 3600);
+                const minutes = Math.floor((totalSeconds % 3600) / 60);
+                const seconds = totalSeconds % 60;
+                readingTime.textContent = `Tiempo estimado: ${hours}h ${minutes}m ${seconds}s`;
+            }
+
+            function updateRemainingTime() {
+                if (!synth.speaking && !isPaused) {
+                    remainingTime.textContent = 'Tiempo restante: 0h 0m 0s';
+                    return;
+                }
+                const rateValue = parseFloat(rate.value) || 1;
+                const secondsPerWord = 0.4 / rateValue;
+                let remainingWords;
+                if (totalTimeToggle.checked) {
+                    const textFromCurrent = pages
+                        .slice(currentPage)
+                        .map((page, index) => (index === 0 ? page.slice(currentCharIndex) : page))
+                        .join('');
+                    remainingWords = textFromCurrent.split(/\s+/).length;
+                } else {
+                    const textToSpeak = pages[currentPage]?.slice(currentCharIndex) || '';
+                    remainingWords = textToSpeak.split(/\s+/).length;
+                }
+                const totalSeconds = Math.ceil(remainingWords * secondsPerWord);
+                const hours = Math.floor(totalSeconds / 3600);
+                const minutes = Math.floor((totalSeconds % 3600) / 60);
+                const seconds = totalSeconds % 60;
+                remainingTime.textContent = `Tiempo restante: ${hours}h ${minutes}m ${seconds}s`;
+            }
+
+            function startTimer() {
+                if (timerInterval) clearInterval(timerInterval);
+                timerInterval = setInterval(updateRemainingTime, 1000);
+            }
+
+            function stopTimer() {
+                if (timerInterval) {
+                    clearInterval(timerInterval);
+                    timerInterval = null;
+                }
+                remainingTime.textContent = 'Tiempo restante: 0h 0m 0s';
+            }
+
+            function goToPage(index) {
+                currentPage = index;
+                currentCharIndex = index * CHARS_PER_PAGE;
+                highlightCurrentPage();
+                updateCurrentPageText();
+                if (isPaused) {
+                    synth.cancel();
+                    isPaused = false;
+                    pauseResumeBtn.textContent = 'Pausar';
+                }
+                updateRemainingTime();
+                // Clear any existing highlights
+                const spans = currentPageText.querySelectorAll('span');
+                spans.forEach(span => span.classList.remove('highlight'));
+            }
+
+            function highlightCurrentPage() {
+                const buttons = pagination.getElementsByTagName('button');
+                for (let i = 0; i < buttons.length; i++) {
+                    buttons[i].style.backgroundColor = i === currentPage ? '#ddd' : '';
+                }
+            }
+
+            function speakPage(pageIndex, startChar = 0) {
+                if (pageIndex >= pages.length) {
+                    stop();
+                    return;
+                }
+                if (synth.speaking) {
+                    synth.cancel();
+                }
+                currentPage = pageIndex;
+                highlightCurrentPage();
+                updateCurrentPageText();
+                const textToSpeak = pages[pageIndex].slice(startChar);
+                if (!textToSpeak) {
+                    speakPage(pageIndex + 1, 0);
+                    return;
+                }
+                const processedText = preprocessText(textToSpeak);
+                const utterance = new SpeechSynthesisUtterance(processedText);
+                utterance.lang = 'es-ES';
+                utterance.voice = voices[voiceSelect.value] || voices.find(voice => voice.lang.includes('es'));
+                utterance.rate = parseFloat(rate.value) || 1;
+                utterance.volume = parseFloat(volume.value) || 1;
+                utterance.pitch = parseFloat(pitch.value) || 1;
+                utterance.onend = () => {
+                    currentCharIndex = 0;
+                    speakPage(pageIndex + 1, 0);
+                };
+                utterance.onboundary = (event) => {
+                    if (event.name === 'word') {
+                        currentCharIndex = startChar + event.charIndex;
+                        highlightWord(currentCharIndex);
+                        updateRemainingTime();
+                    }
+                };
+                synth.speak(utterance);
+                startTimer();
+            }
+
+            function startReading() {
+                if (pages.length === 0) return;
+                currentCharIndex = 0;
+                isPaused = false;
+                pauseResumeBtn.textContent = 'Pausar';
+                speakPage(0, 0);
+            }
+
+            function togglePauseResume() {
+                if (!synth.speaking && !isPaused) return;
+                if (isPaused) {
+                    isPaused = false;
+                    pauseResumeBtn.textContent = 'Pausar';
+                    const pageIndex = currentPage;
+                    const startChar = currentCharIndex;
+                    speakPage(pageIndex, startChar);
+                } else {
+                    synth.pause();
+                    isPaused = true;
+                    pauseResumeBtn.textContent = 'Reanudar';
+                    currentCharIndex = Math.min(currentCharIndex, pages[currentPage]?.length || 0);
+                    stopTimer();
+                    // Keep current highlight
+                }
+            }
+
+            function stop() {
+                synth.cancel();
+                currentPage = 0;
+                currentCharIndex = 0;
+                isPaused = false;
+                pauseResumeBtn.textContent = 'Pausar';
+                highlightCurrentPage();
+                updateCurrentPageText();
+                stopTimer();
+                // Clear highlights
+                const spans = currentPageText.querySelectorAll('span');
+                spans.forEach(span => span.classList.remove('highlight'));
+            }
+
+            // Event listeners
+            textInput.addEventListener('input', updateCharCount);
+            rate.addEventListener('input', updateReadingTime);
+            startBtn.addEventListener('click', startReading);
+            pauseResumeBtn.addEventListener('click', togglePauseResume);
+            totalTimeToggle.addEventListener('change', updateRemainingTime);
+
+            // Initial setup
+            populateVoiceList();
+            if (speechSynthesis.onvoiceschanged !== undefined) {
+                speechSynthesis.onvoiceschanged = populateVoiceList;
+            }
+        });
+    </script>
+</body>
+
+</html>
